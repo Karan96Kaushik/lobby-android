@@ -74,10 +74,13 @@ phases:
           echo "Build failed; skipping artifact copy"
           exit 0
         fi
+        # App name from the Android app_name resource (falls back to "Lobby").
+        APP_NAME=$(sed -n 's|.*<string name="app_name">\([^<]*\)</string>.*|\1|p' app/src/main/res/values/strings.xml | head -1 | sed 's/[^A-Za-z0-9._-]/-/g')
+        APP_NAME=${APP_NAME:-Lobby}
         VERSION_NAME=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
         VERSION_CODE=$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
         SAFE_NAME=$(echo "$VERSION_NAME" | sed 's/[^A-Za-z0-9._-]/-/g')
-        BASE="lobby-${SAFE_NAME}-v${VERSION_CODE}"
+        BASE="${APP_NAME}-${SAFE_NAME}-v${VERSION_CODE}"
         mkdir -p dist
         DEBUG_APK=$(find app/build/outputs/apk/debug -name '*.apk' 2>/dev/null | head -1)
         RELEASE_APK=$(find app/build/outputs/apk/release -name '*.apk' 2>/dev/null | head -1)
@@ -95,6 +98,8 @@ phases:
         find dist -type f \( -name "*.apk" -o -name "*.aab" \) -print
 
 artifacts:
+  # Same bucket as before; objects now go under a folder named after the app: <bucket>/Lobby/...
+  s3-prefix: Lobby
   files:
     - dist/*
   discard-paths: yes

@@ -16,7 +16,7 @@ sealed interface EncryptionStatus {
 }
 
 object PlaylistInspector {
-    fun scan(body: String, playlistUrl: String, maxHeight: Int?): PlaylistScan {
+    fun scan(body: String, playlistUrl: String, maxHeight: Int?, maxBandwidth: Long? = null): PlaylistScan {
         if (!body.contains("#EXTM3U")) {
             return PlaylistScan.Reject(
                 DownloadFailureKind.OTHER,
@@ -24,7 +24,7 @@ object PlaylistInspector {
             )
         }
         if (body.contains("#EXT-X-STREAM-INF")) {
-            val variant = selectVariant(body, playlistUrl, maxHeight)
+            val variant = selectVariant(body, playlistUrl, maxHeight, maxBandwidth)
                 ?: return PlaylistScan.Reject(
                     DownloadFailureKind.OTHER,
                     "Master playlist did not list any playable variant streams."
@@ -72,7 +72,7 @@ object PlaylistInspector {
         return if (keys.isEmpty()) EncryptionStatus.Clear else EncryptionStatus.Aes128(keys.distinct())
     }
 
-    private fun selectVariant(body: String, playlistUrl: String, maxHeight: Int?): String? {
+    private fun selectVariant(body: String, playlistUrl: String, maxHeight: Int?, maxBandwidth: Long?): String? {
         data class Variant(val url: String, val bandwidth: Long, val height: Int?)
 
         val variants = mutableListOf<Variant>()
@@ -104,7 +104,10 @@ object PlaylistInspector {
                 listOf(variants.minBy { it.height ?: Int.MAX_VALUE })
             }
         }
-        return eligible.maxBy { it.bandwidth }.url
+        // Prefer renditions under the bitrate cap so a very high-bitrate rendition at the same
+        // resolution is skipped; fall back to the height-capped set if nothing fits.
+        val withinBitrate = if (maxBandwidth == null) eligible else eligible.filter { it.bandwidth in 1..maxBandwidth }
+        return (withinBitrate.ifEmpty { eligible }).maxBy { it.bandwidth }.url
     }
 
     fun resolveUrl(base: String, reference: String): String =

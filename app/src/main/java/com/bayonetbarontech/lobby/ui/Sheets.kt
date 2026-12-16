@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
@@ -307,6 +308,29 @@ fun DownloadsSheet(
 ) {
     LaunchedEffect(Unit) { downloads.verifyFilesOnDisk() }
     val completed = downloads.items.count { it.state == DownloadState.COMPLETED }
+    var renaming by remember { mutableStateOf<DownloadItem?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    renaming?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("Rename download") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    label = { Text("Title") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    downloads.rename(target, renameText)
+                    renaming = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } }
+        )
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -343,7 +367,11 @@ fun DownloadsSheet(
                 )
             }
         }
-        Text("Current page", color = Color.White.copy(alpha = 0.6f))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Wi-Fi only", color = Color.White, modifier = Modifier.weight(1f))
+            Switch(checked = downloads.wifiOnly, onCheckedChange = { downloads.setWifiOnly(it) })
+        }
+        Text("Current page", color = Color.White.copy(alpha = 0.6f), modifier = Modifier.padding(top = 8.dp))
         val candidate = controller.hlsCandidate
         if (controller.selectedSource.allowsDownload && candidate != null) {
             Text(candidate.pageTitle.ifBlank { controller.pageTitle }, color = Color.White, fontWeight = FontWeight.SemiBold)
@@ -375,6 +403,10 @@ fun DownloadsSheet(
                     onPause = { downloads.pause(item) },
                     onResume = { downloads.resume(item) },
                     onRetry = { downloads.retry(item) },
+                    onRename = {
+                        renameText = item.title
+                        renaming = item
+                    },
                     onRetryFromPage = {
                         controller.reopenPageForRetry(item.sourceId, item.pageUrl)
                         onRetryFromPage()
@@ -395,6 +427,7 @@ private fun DownloadRow(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onRetry: () -> Unit,
+    onRename: () -> Unit,
     onRetryFromPage: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -432,6 +465,9 @@ private fun DownloadRow(
                     tint = Color(0xFFFF8A80),
                     modifier = Modifier.size(20.dp)
                 )
+            }
+            IconButton(onClick = onRename) {
+                Icon(Icons.Filled.Edit, contentDescription = "Rename", tint = Color.White.copy(alpha = 0.8f))
             }
             IconButton(onClick = onDelete) {
                 Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = Color(0xFFFF8A80))

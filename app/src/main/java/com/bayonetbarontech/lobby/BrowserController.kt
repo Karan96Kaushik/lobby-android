@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.bayonetbarontech.lobby.data.SessionStore
 import com.bayonetbarontech.lobby.data.SourceLibrary
 import com.bayonetbarontech.lobby.download.HlsDownloadManager
+import com.bayonetbarontech.lobby.model.DownloadState
 import com.bayonetbarontech.lobby.model.HlsCandidate
 import com.bayonetbarontech.lobby.model.MediaSource
 import com.bayonetbarontech.lobby.model.PlaylistRole
@@ -228,8 +229,31 @@ class BrowserController(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun downloadCurrent(downloads: HlsDownloadManager) {
+    data class DuplicateWarning(val title: String, val stateDescription: String)
+
+    /** Set when the current stream is already saved or downloading; the UI asks before saving another copy. */
+    var duplicateWarning by mutableStateOf<DuplicateWarning?>(null)
+
+    fun confirmDuplicateDownload(downloads: HlsDownloadManager) {
+        duplicateWarning = null
+        downloadCurrent(downloads, allowDuplicate = true)
+    }
+
+    fun downloadCurrent(downloads: HlsDownloadManager, allowDuplicate: Boolean = false) {
         if (!selectedSource.allowsDownload) return
+        if (!allowDuplicate) {
+            val streamUrl = hlsCandidate?.streamUrl
+            val existing = streamUrl?.let { downloads.existingDownload(it) }
+            if (existing != null) {
+                val stateText = when (existing.state) {
+                    DownloadState.COMPLETED -> "already saved"
+                    DownloadState.PAUSED -> "already in your downloads (paused)"
+                    else -> "already downloading"
+                }
+                duplicateWarning = DuplicateWarning(existing.title, stateText)
+                return
+            }
+        }
         var candidate = hlsCandidate
         if (candidate != null) {
             val trimmed = pageTitle.trim()
@@ -242,7 +266,8 @@ class BrowserController(app: Application) : AndroidViewModel(app) {
             fallbackPageUrl = pageUrl,
             fallbackTitle = pageTitle,
             userAgent = userAgent,
-            allowsDownload = true
+            allowsDownload = true,
+            allowDuplicate = allowDuplicate
         )
     }
 

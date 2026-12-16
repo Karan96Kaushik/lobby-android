@@ -70,16 +70,18 @@ enum class DownloadQuality(
     val storageKey: String,
     val label: String,
     val shortLabel: String,
-    val maxHeight: Int?
+    val maxHeight: Int?,
+    /** Preferred peak-bitrate cap in bits/s, applied alongside [maxHeight]. */
+    val maxBandwidth: Long? = null
 ) {
     BEST("best", "Best available", "Best", null),
-    P1080("p1080", "Up to 1080p", "1080p", 1080),
-    P720("p720", "Up to 720p", "720p", 720),
-    P480("p480", "Up to 480p", "480p", 480);
+    P1080("p1080", "Up to 1080p", "1080p", 1080, 8_000_000L),
+    P720("p720", "Up to 720p", "720p", 720, 4_000_000L),
+    P480("p480", "Up to 480p", "480p", 480, 1_500_000L);
 
     companion object {
         fun fromStorage(raw: String?): DownloadQuality =
-            entries.firstOrNull { it.storageKey == raw } ?: BEST
+            entries.firstOrNull { it.storageKey == raw } ?: P1080
     }
 }
 

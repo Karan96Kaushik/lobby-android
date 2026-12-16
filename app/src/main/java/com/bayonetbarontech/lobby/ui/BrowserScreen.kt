@@ -155,6 +155,21 @@ fun BrowserScreen(controller: BrowserController, downloads: HlsDownloadManager, 
     }
 
     val playing = playingId?.let { id -> downloads.items.firstOrNull { it.id == id } }
+    controller.duplicateWarning?.let { warning ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { controller.duplicateWarning = null },
+            title = { Text("Already downloaded") },
+            text = { Text("“${warning.title}” is ${warning.stateDescription}. Download another copy?") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { controller.confirmDuplicateDownload(downloads) }) {
+                    Text("Download Again")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { controller.duplicateWarning = null }) { Text("Cancel") }
+            }
+        )
+    }
     BackHandler(enabled = legal == null && (playing != null || sheet != null || showRemote || controller.canGoBack || (fireTv && browsing))) {
         when {
             playing != null -> playingId = null

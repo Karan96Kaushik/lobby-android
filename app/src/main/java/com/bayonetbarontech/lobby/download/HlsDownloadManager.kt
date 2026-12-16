@@ -8,6 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.StatFs
 import androidx.core.app.NotificationCompat
@@ -31,6 +35,7 @@ import com.bayonetbarontech.lobby.model.DownloadQuality
 import com.bayonetbarontech.lobby.model.DownloadState
 import com.bayonetbarontech.lobby.model.HlsCandidate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,6 +49,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedDeque
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -59,6 +65,8 @@ class HlsDownloadManager(private val context: Context) {
     private val downloaders = ConcurrentHashMap<String, HlsDownloader>()
     private val paused = ConcurrentHashMap.newKeySet<String>()
     private val removed = ConcurrentHashMap.newKeySet<String>()
+    /** Ids waiting for a free slot (at most [MAX_CONCURRENT] downloads transfer at once). */
+    private val waiting = ConcurrentLinkedDeque<String>()
     private val _banners = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val banners = _banners.asSharedFlow()
     private var cache: SimpleCache? = null
@@ -69,6 +77,8 @@ class HlsDownloadManager(private val context: Context) {
     var preferredQuality by mutableStateOf(
         DownloadQuality.fromStorage(prefs.getString(QUALITY_KEY, null))
     )
+        private set
+    var wifiOnly by mutableStateOf(prefs.getBoolean(WIFI_ONLY_KEY, true))
         private set
 
     val totalStorageBytes: Long
@@ -87,6 +97,32 @@ class HlsDownloadManager(private val context: Context) {
         prefs.edit().putString(QUALITY_KEY, quality.storageKey).apply()
     }
 
+    /** Wi-Fi only (unmetered networks). Applies immediately, including to downloads waiting for a network. */
+    fun setWifiOnly(enabled: Boolean) {
+        wifiOnly = enabled
+        prefs.edit().putBoolean(WIFI_ONLY_KEY, enabled).apply()
+    }
+
+    /** An existing download of the same stream (anything except failed / purged), used to warn before saving a copy. */
+    fun existingDownload(streamUrl: String): DownloadItem? = items.firstOrNull {
+        it.originalUrl == streamUrl && it.state != DownloadState.FAILED && it.state != DownloadState.NEEDS_REDOWNLOAD
+    }
+
+    fun rename(item: DownloadItem, newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        update(item.id) { it.copy(title = trimmed) }
+    }
+
+    /** Adds " (2)", " (3)"… so duplicate saves are distinguishable in the list. */
+    private fun uniqueTitle(title: String): String {
+        val taken = items.map { it.title }.toSet()
+        if (title !in taken) return title
+        var n = 2
+        while ("$title ($n)" in taken) n++
+        return "$title ($n)"
+    }
+
     fun attach(service: DownloadService) {
         this.service = service
         service.showForeground(foregroundNotification())
@@ -102,7 +138,8 @@ class HlsDownloadManager(private val context: Context) {
         fallbackPageUrl: String?,
         fallbackTitle: String,
         userAgent: String,
-        allowsDownload: Boolean
+        allowsDownload: Boolean,
+        allowDuplicate: Boolean = false
     ) {
         if (!allowsDownload) return
         if (candidate == null) {
@@ -120,11 +157,12 @@ class HlsDownloadManager(private val context: Context) {
             it.originalUrl == candidate.streamUrl &&
                 (it.state == DownloadState.DOWNLOADING || it.state == DownloadState.QUEUED || it.state == DownloadState.PAUSED)
         }
-        if (existing != null) {
+        if (existing != null && !allowDuplicate) {
             postBanner("Already downloading “${existing.title}”")
             return
         }
-        val title = candidate.pageTitle.trim().ifBlank { fallbackTitle.ifBlank { "Saved Video" } }
+        var title = candidate.pageTitle.trim().ifBlank { fallbackTitle.ifBlank { "Saved Video" } }
+        if (allowDuplicate) title = uniqueTitle(title)
         val item = DownloadItem(
             id = UUID.randomUUID().toString(),
             title = title,
@@ -176,6 +214,7 @@ class HlsDownloadManager(private val context: Context) {
 
     fun pause(item: DownloadItem) {
         paused.add(item.id)
+        waiting.remove(item.id)
         downloaders[item.id]?.cancel()
         jobs[item.id]?.cancel()
         update(item.id) { it.copy(state = DownloadState.PAUSED) }
@@ -189,6 +228,7 @@ class HlsDownloadManager(private val context: Context) {
 
     fun cancelAndDelete(item: DownloadItem) {
         removed.add(item.id)
+        waiting.remove(item.id)
         paused.remove(item.id)
         downloaders.remove(item.id)?.cancel()
         jobs.remove(item.id)?.cancel()
@@ -196,6 +236,7 @@ class HlsDownloadManager(private val context: Context) {
         persist()
         scope.launch(Dispatchers.IO) { removeCached(item.id) }
         refreshService()
+        drainQueue()
     }
 
     fun hasMedia(id: String): Boolean = runCatching {
@@ -206,7 +247,7 @@ class HlsDownloadManager(private val context: Context) {
         val snapshot = items
         val reconciled = withContext(Dispatchers.IO) {
             snapshot.map { item ->
-                if (jobs[item.id]?.isActive == true) return@map item
+                if (jobs[item.id]?.isActive == true || waiting.contains(item.id)) return@map item
                 when (item.state) {
                     DownloadState.DOWNLOADING, DownloadState.QUEUED -> item.copy(
                         state = DownloadState.FAILED,
@@ -274,9 +315,20 @@ class HlsDownloadManager(private val context: Context) {
     private fun launch(item: DownloadItem) {
         if (jobs[item.id]?.isActive == true) return
         update(item.id) { it.copy(state = DownloadState.QUEUED, errorMessage = null, failureKind = null) }
+        if (activeJobCount() >= MAX_CONCURRENT) {
+            if (!waiting.contains(item.id)) waiting.add(item.id)
+            return
+        }
+        waiting.remove(item.id)
         val job = scope.launch {
             jobs[item.id] = coroutineContext[kotlinx.coroutines.Job] ?: return@launch
             try {
+                if (!networkAllowed()) {
+                    update(item.id) { it.copy(errorMessage = waitingMessage()) }
+                    awaitNetwork()
+                    if (removed.contains(item.id) || paused.contains(item.id)) return@launch
+                    update(item.id) { it.copy(errorMessage = null) }
+                }
                 val ready = withContext(Dispatchers.IO) { prepare(item) }
                 if (removed.contains(item.id) || paused.contains(item.id)) return@launch
                 when (ready) {
@@ -290,18 +342,35 @@ class HlsDownloadManager(private val context: Context) {
                     }
                 }
                 val current = items.firstOrNull { it.id == item.id } ?: return@launch
-                val downloader = HlsDownloader(MediaItem.fromUri(current.mediaUrl ?: return@launch), dataSourceFactory(current))
-                downloaders[item.id] = downloader
+                val mediaUri = current.mediaUrl ?: return@launch
                 postBanner("Downloading “${current.title}”")
                 refreshService()
-                withContext(Dispatchers.IO) {
-                    downloader.download { _, bytesDownloaded, percentDownloaded ->
-                        val fraction = if (percentDownloaded >= 0f) {
-                            (percentDownloaded / 100.0).coerceIn(0.0, 1.0)
-                        } else {
-                            0.0
+                var attempts = 0
+                while (true) {
+                    // A fresh downloader per attempt; already-cached segments are not fetched again.
+                    val downloader = HlsDownloader(MediaItem.fromUri(mediaUri), dataSourceFactory(current))
+                    downloaders[item.id] = downloader
+                    try {
+                        withContext(Dispatchers.IO) {
+                            downloader.download { _, bytesDownloaded, percentDownloaded ->
+                                val fraction = if (percentDownloaded >= 0f) {
+                                    (percentDownloaded / 100.0).coerceIn(0.0, 1.0)
+                                } else {
+                                    0.0
+                                }
+                                scope.launch { onProgress(item.id, bytesDownloaded, fraction) }
+                            }
                         }
-                        scope.launch { onProgress(item.id, bytesDownloaded, fraction) }
+                        break
+                    } catch (error: java.io.IOException) {
+                        if (removed.contains(item.id) || paused.contains(item.id)) return@launch
+                        if (!isNetworkError(error) || attempts >= MAX_NETWORK_RETRIES) throw error
+                        // Wait for the network to come back instead of failing, then resume.
+                        attempts++
+                        update(item.id) { it.copy(state = DownloadState.QUEUED, errorMessage = waitingMessage()) }
+                        awaitNetwork()
+                        if (removed.contains(item.id) || paused.contains(item.id)) return@launch
+                        update(item.id) { it.copy(state = DownloadState.DOWNLOADING, errorMessage = null) }
                     }
                 }
                 if (removed.contains(item.id) || paused.contains(item.id)) return@launch
@@ -324,9 +393,71 @@ class HlsDownloadManager(private val context: Context) {
                 val current = coroutineContext[kotlinx.coroutines.Job]
                 if (current != null && jobs[item.id] == current) jobs.remove(item.id)
                 refreshService()
+                drainQueue()
             }
         }
         jobs[item.id] = job
+    }
+
+    private fun activeJobCount(): Int = jobs.values.count { it.isActive }
+
+    /** Starts waiting downloads while slots are free. */
+    private fun drainQueue() {
+        while (activeJobCount() < MAX_CONCURRENT) {
+            val id = waiting.pollFirst() ?: return
+            val next = items.firstOrNull { it.id == id && it.state == DownloadState.QUEUED } ?: continue
+            launch(next)
+        }
+    }
+
+    private fun connectivity(): ConnectivityManager? = app.getSystemService(ConnectivityManager::class.java)
+
+    private fun waitingMessage(): String =
+        if (wifiOnly) "Waiting for Wi-Fi…" else "Waiting for a network connection…"
+
+    /** True when a validated network exists that satisfies the Wi-Fi-only setting. */
+    private fun networkAllowed(): Boolean {
+        val cm = connectivity() ?: return true
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return false
+        return !wifiOnly || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    /** Suspends until a suitable network is available (cancellable via pause/delete). */
+    private suspend fun awaitNetwork() {
+        val cm = connectivity() ?: return
+        val builder = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        if (wifiOnly) builder.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        val gate = CompletableDeferred<Unit>()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                gate.complete(Unit)
+            }
+        }
+        cm.registerNetworkCallback(builder.build(), callback)
+        try {
+            gate.await()
+        } finally {
+            runCatching { cm.unregisterNetworkCallback(callback) }
+        }
+    }
+
+    private fun isNetworkError(error: Throwable): Boolean {
+        var cause: Throwable? = error
+        var depth = 0
+        while (cause != null && depth < 6) {
+            if (cause is java.net.UnknownHostException ||
+                cause is java.net.SocketException ||
+                cause is java.net.SocketTimeoutException ||
+                cause is java.net.ConnectException
+            ) return true
+            cause = cause.cause
+            depth++
+        }
+        return classify(error as? Exception ?: return false).first == DownloadFailureKind.NETWORK_LOST
     }
 
     private fun onProgress(id: String, bytes: Long, fraction: Double) {
@@ -388,7 +519,7 @@ class HlsDownloadManager(private val context: Context) {
             }
             EncryptionStatus.Clear -> Unit
         }
-        return when (val scan = PlaylistInspector.scan(fetched.body, fetched.url, preferredQuality.maxHeight)) {
+        return when (val scan = PlaylistInspector.scan(fetched.body, fetched.url, preferredQuality.maxHeight, preferredQuality.maxBandwidth)) {
             is PlaylistScan.Reject -> Prepare.Failed(scan.kind, scan.message)
             is PlaylistScan.Media -> Prepare.Ready(scan.url)
             is PlaylistScan.Master -> {
@@ -629,6 +760,10 @@ class HlsDownloadManager(private val context: Context) {
 
     companion object {
         private const val QUALITY_KEY = "downloads.preferredQuality.v1"
+        private const val WIFI_ONLY_KEY = "downloads.wifiOnly.v1"
+        /** Maximum downloads transferring at once; extras wait as QUEUED. */
+        private const val MAX_CONCURRENT = 2
+        private const val MAX_NETWORK_RETRIES = 5
         const val CHANNEL_ID = "lobby.downloads"
         const val NOTIFICATION_ID = 7101
     }
