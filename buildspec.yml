@@ -98,8 +98,10 @@ phases:
         find dist -type f \( -name "*.apk" -o -name "*.aab" \) -print
 
 artifacts:
-  # Same bucket as before; objects now go under a folder named after the app: <bucket>/Lobby/...
-  s3-prefix: Lobby
+  # Output folder named after the app: <bucket>/<project Path>/Lobby/...
+  # Takes effect only when "Enable semantic versioning" is ticked on the CodeBuild project's
+  # Artifacts settings; otherwise the project's own Name (e.g. "paper-plane") is used.
+  name: Lobby
   files:
     - dist/*
   discard-paths: yes
