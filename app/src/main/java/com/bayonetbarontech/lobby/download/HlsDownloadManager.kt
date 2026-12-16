@@ -98,7 +98,7 @@ class HlsDownloadManager(private val context: Context) {
     }
 
     /** Wi-Fi only (unmetered networks). Applies immediately, including to downloads waiting for a network. */
-    fun setWifiOnly(enabled: Boolean) {
+    fun updateWifiOnly(enabled: Boolean) {
         wifiOnly = enabled
         prefs.edit().putBoolean(WIFI_ONLY_KEY, enabled).apply()
     }

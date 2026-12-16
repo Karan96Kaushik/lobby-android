@@ -369,7 +369,7 @@ fun DownloadsSheet(
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Wi-Fi only", color = Color.White, modifier = Modifier.weight(1f))
-            Switch(checked = downloads.wifiOnly, onCheckedChange = { downloads.setWifiOnly(it) })
+            Switch(checked = downloads.wifiOnly, onCheckedChange = { downloads.updateWifiOnly(it) })
         }
         Text("Current page", color = Color.White.copy(alpha = 0.6f), modifier = Modifier.padding(top = 8.dp))
         val candidate = controller.hlsCandidate
