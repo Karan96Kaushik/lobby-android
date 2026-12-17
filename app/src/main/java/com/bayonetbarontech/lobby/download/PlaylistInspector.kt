@@ -77,7 +77,7 @@ object PlaylistInspector {
         val eligible = if (maxHeight == null) {
             indexed
         } else {
-            indexed.filter { it.value.height == null || it.value.height <= maxHeight }
+            indexed.filter { option -> option.value.height.let { it == null || it <= maxHeight } }
                 .ifEmpty { listOf(indexed.minBy { it.value.height ?: Int.MAX_VALUE }) }
         }
         val withinBitrate = if (maxBandwidth == null) eligible else eligible.filter { it.value.bandwidth in 1..maxBandwidth }
