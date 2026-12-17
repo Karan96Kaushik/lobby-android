@@ -32,6 +32,8 @@ import com.bayonetbarontech.lobby.remote.RemoteCommand
 import java.io.ByteArrayInputStream
 
 class LobbyJsBridge(private val controller: BrowserController) {
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
     @android.webkit.JavascriptInterface
     fun postPopup(kind: String) {
         controller.onPopupBlocked(true)
@@ -47,11 +49,32 @@ class LobbyJsBridge(private val controller: BrowserController) {
 
     @android.webkit.JavascriptInterface
     fun downloadsEnabled(): Boolean = controller.downloadsEnabled()
+
+    /** Media state from any frame, for Android's "now playing" (see [com.bayonetbarontech.lobby.media.WebMediaPlayer]). */
+    @android.webkit.JavascriptInterface
+    fun postMedia(payload: String) {
+        val nowPlaying = com.bayonetbarontech.lobby.LobbyApp.instance.nowPlaying
+        if (!nowPlaying.enabled) return
+        mainHandler.post { nowPlaying.onWebReport(payload) }
+    }
+}
+
+/**
+ * While a page is playing media, the WebView keeps telling Chromium its window is visible when the app goes
+ * to the background. Otherwise Chromium may suspend the video (and fire visibilitychange) as soon as the
+ * window is hidden, and background playback under the media session would stop.
+ */
+private class LobbyMediaWebView(context: Context) : WebView(context) {
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        val nowPlaying = com.bayonetbarontech.lobby.LobbyApp.instance.nowPlaying
+        val keepPlaying = visibility != View.VISIBLE && nowPlaying.enabled && nowPlaying.webPlayer.hasPlayingMedia
+        super.onWindowVisibilityChanged(if (keepPlaying) View.VISIBLE else visibility)
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
 fun createLobbyWebView(context: Context, controller: BrowserController): SwipeRefreshLayout {
-    val webView = WebView(context)
+    val webView: WebView = LobbyMediaWebView(context)
     val swipe = SwipeRefreshLayout(context)
     webView.setBackgroundColor(0xFF0E120E.toInt())
     webView.isVerticalScrollBarEnabled = true
@@ -76,6 +99,11 @@ fun createLobbyWebView(context: Context, controller: BrowserController): SwipeRe
     CookieManager.getInstance().setAcceptCookie(true)
     CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
     controller.userAgent = settings.userAgentString
+    if (com.bayonetbarontech.lobby.LobbyApp.instance.nowPlaying.enabled) {
+        // Keep the page's renderer at playback priority when the app is in the background, so audio and
+        // video keep going under the media session's foreground service.
+        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+    }
     webView.addJavascriptInterface(LobbyJsBridge(controller), "LobbyBridge")
     installDocumentScript(webView)
     webView.webViewClient = LobbyWebClient(controller, webView)
@@ -241,6 +269,7 @@ private class LobbyWebClient(
 
     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
         controller.onPageStarted(url)
+        com.bayonetbarontech.lobby.LobbyApp.instance.nowPlaying.onPageStarted()
         view.evaluateJavascript(PageScripts.source(), null)
     }
 

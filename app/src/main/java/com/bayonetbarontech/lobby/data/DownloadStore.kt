@@ -4,6 +4,7 @@ import android.content.Context
 import com.bayonetbarontech.lobby.model.DownloadFailureKind
 import com.bayonetbarontech.lobby.model.DownloadItem
 import com.bayonetbarontech.lobby.model.DownloadState
+import com.bayonetbarontech.lobby.model.StreamFormat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -52,6 +53,8 @@ class DownloadStore(context: Context) {
         .put("createdAt", item.createdAt)
         .put("errorMessage", item.errorMessage ?: JSONObject.NULL)
         .put("failureKind", item.failureKind?.name ?: JSONObject.NULL)
+        .put("format", item.format.name)
+        .put("streamKeys", JSONArray(item.streamKeys))
 
     private fun optional(json: JSONObject, key: String): String? {
         if (!json.has(key) || json.isNull(key)) return null
@@ -74,6 +77,10 @@ class DownloadStore(context: Context) {
         errorMessage = optional(json, "errorMessage"),
         failureKind = optional(json, "failureKind")?.let {
             runCatching { DownloadFailureKind.valueOf(it) }.getOrNull()
-        }
+        },
+        format = StreamFormat.fromStorage(optional(json, "format")),
+        streamKeys = json.optJSONArray("streamKeys")?.let { keys ->
+            (0 until keys.length()).mapNotNull { keys.optString(it).ifEmpty { null } }
+        } ?: emptyList()
     )
 }

@@ -15,6 +15,7 @@ import com.bayonetbarontech.lobby.model.DownloadState
 import com.bayonetbarontech.lobby.model.HlsCandidate
 import com.bayonetbarontech.lobby.model.MediaSource
 import com.bayonetbarontech.lobby.model.PlaylistRole
+import com.bayonetbarontech.lobby.model.StreamFormat
 import com.bayonetbarontech.lobby.policy.SitePolicy
 import com.bayonetbarontech.lobby.remote.RemoteUrl
 import com.bayonetbarontech.lobby.web.SourceBehaviors
@@ -412,27 +413,44 @@ class BrowserController(app: Application) : AndroidViewModel(app) {
         val streamUrl = rawUrl
         val scheme = runCatching { java.net.URI(streamUrl).scheme?.lowercase() }.getOrNull()
         if (scheme != "https" && scheme != "http") return
+        val format = when (body.optString("format")) {
+            "dash" -> StreamFormat.DASH
+            "file" -> StreamFormat.FILE
+            else -> StreamFormat.HLS
+        }
         val reported = when (body.optString("kind")) {
             "master" -> PlaylistRole.MASTER
             "variant" -> PlaylistRole.VARIANT
             else -> PlaylistRole.UNKNOWN
         }
-        val role = if (reported != PlaylistRole.UNKNOWN) reported else PlaylistRole.classify(streamUrl)
+        val role = when {
+            format != StreamFormat.HLS -> PlaylistRole.UNKNOWN
+            reported != PlaylistRole.UNKNOWN -> reported
+            else -> PlaylistRole.classify(streamUrl)
+        }
+        val candidatePage = pageUrl ?: body.optString("pageURL").ifBlank { null }
         val existing = hlsCandidate
-        if (existing != null && existing.role == PlaylistRole.MASTER && role == PlaylistRole.VARIANT) return
+        // Same page (frames report independently): HLS > file > DASH, and a master is never replaced by a
+        // single rendition. After an SPA navigation the page URL differs and any format may take over.
+        if (existing != null && existing.pageUrl == candidatePage && existing.streamUrl != streamUrl) {
+            if (format.priority < existing.format.priority) return
+            if (format == StreamFormat.HLS && existing.format == StreamFormat.HLS &&
+                existing.role == PlaylistRole.MASTER && role != PlaylistRole.MASTER
+            ) return
+        }
         val messageTitle = body.optString("title").trim()
         val resolvedTitle = pageTitle.trim().ifEmpty {
             if (body.optBoolean("isMainFrame") && messageTitle.isNotEmpty()) messageTitle else selectedSource.name
         }
-        val candidatePage = pageUrl ?: body.optString("pageURL").ifBlank { null }
         val candidate = HlsCandidate(
             streamUrl = streamUrl,
             pageUrl = candidatePage,
             pageTitle = resolvedTitle.ifBlank { selectedSource.name },
             sourceId = selectedSource.id,
-            role = role
+            role = role,
+            format = format
         )
-        if (hlsCandidate?.streamUrl != candidate.streamUrl || hlsCandidate?.pageTitle != candidate.pageTitle) {
+        if (hlsCandidate != candidate) {
             hlsCandidate = candidate
             publish()
         }

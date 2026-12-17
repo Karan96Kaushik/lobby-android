@@ -56,6 +56,9 @@ import com.bayonetbarontech.lobby.model.DownloadFailureKind
 import com.bayonetbarontech.lobby.model.DownloadItem
 import com.bayonetbarontech.lobby.model.DownloadQuality
 import com.bayonetbarontech.lobby.model.DownloadState
+import com.bayonetbarontech.lobby.model.HlsCandidate
+import com.bayonetbarontech.lobby.model.PlaylistRole
+import com.bayonetbarontech.lobby.model.StreamFormat
 import com.bayonetbarontech.lobby.model.MediaSource
 import java.util.Locale
 
@@ -375,7 +378,7 @@ fun DownloadsSheet(
         val candidate = controller.hlsCandidate
         if (controller.selectedSource.allowsDownload && candidate != null) {
             Text(candidate.pageTitle.ifBlank { controller.pageTitle }, color = Color.White, fontWeight = FontWeight.SemiBold)
-            Text(candidateLabel(candidate.role.name, candidate.streamUrl), color = Color.White.copy(alpha = 0.6f))
+            Text(candidateLabel(candidate), color = Color.White.copy(alpha = 0.6f))
             Button(
                 onClick = { controller.downloadCurrent(downloads) },
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
@@ -383,7 +386,7 @@ fun DownloadsSheet(
         } else {
             Text(
                 if (controller.selectedSource.allowsDownload) {
-                    "Start playing a video on ${controller.selectedSource.name} to detect its HLS stream."
+                    "Start playing a video on ${controller.selectedSource.name} to detect its stream."
                 } else {
                     "This site does not allow offline downloads."
                 },
@@ -508,17 +511,22 @@ private fun stateSummary(item: DownloadItem): String = when (item.state) {
         DownloadFailureKind.FORBIDDEN_403 -> "Rejected (403)"
         DownloadFailureKind.NO_DISK_SPACE -> "No disk space"
         DownloadFailureKind.NETWORK_LOST -> "Network lost"
-        DownloadFailureKind.NO_CANDIDATE -> "No candidate"
+        DownloadFailureKind.NO_CANDIDATE -> "No stream found"
+        DownloadFailureKind.UNSUPPORTED_FORMAT -> "Unsupported format"
         DownloadFailureKind.OTHER, null -> "Failed"
     }
 }
 
-private fun candidateLabel(role: String, url: String): String {
-    val host = runCatching { java.net.URI(url).host }.getOrNull().orEmpty()
-    return when (role) {
-        "MASTER" -> "Master HLS playlist ($host)"
-        "VARIANT" -> "Variant HLS playlist ($host)"
-        else -> "HLS stream ($host)"
+private fun candidateLabel(candidate: HlsCandidate): String {
+    val host = runCatching { java.net.URI(candidate.streamUrl).host }.getOrNull().orEmpty()
+    return when (candidate.format) {
+        StreamFormat.DASH -> "DASH stream ($host)"
+        StreamFormat.FILE -> "Video ($host)"
+        StreamFormat.HLS -> when (candidate.role) {
+            PlaylistRole.MASTER -> "Master HLS playlist ($host)"
+            PlaylistRole.VARIANT -> "Variant HLS playlist ($host)"
+            PlaylistRole.UNKNOWN -> "HLS stream ($host)"
+        }
     }
 }
 

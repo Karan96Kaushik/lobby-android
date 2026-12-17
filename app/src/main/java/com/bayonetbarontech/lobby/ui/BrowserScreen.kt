@@ -85,6 +85,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.bayonetbarontech.lobby.BrowserController
+import com.bayonetbarontech.lobby.LobbyApp
 import com.bayonetbarontech.lobby.legal.LegalKind
 import com.bayonetbarontech.lobby.download.HlsDownloadManager
 import com.bayonetbarontech.lobby.model.MediaSource
@@ -117,10 +118,26 @@ fun BrowserScreen(controller: BrowserController, downloads: HlsDownloadManager, 
     LaunchedEffect(downloads) {
         downloads.banners.collect { controller.showNotice(it) }
     }
+    val nowPlaying = remember { LobbyApp.instance.nowPlaying }
+    DisposableEffect(nowPlaying, controller) {
+        // The media session's play/pause/seek reach the page through the main frame.
+        nowPlaying.webPlayer.commandSink = { script -> webHost.value?.lobbyWebView()?.evaluateJavascript(script, null) }
+        nowPlaying.webPlayer.fallbackMetadata = { controller.pageTitle to controller.selectedSource.name }
+        onDispose {
+            nowPlaying.webPlayer.commandSink = null
+            nowPlaying.webPlayer.reset()
+        }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) controller.persistSession()
+            when (event) {
+                // Before the window is hidden, so the page never sees itself go hidden mid-playback.
+                Lifecycle.Event.ON_PAUSE -> nowPlaying.onAppBackground(true)
+                Lifecycle.Event.ON_RESUME -> nowPlaying.onAppBackground(false)
+                Lifecycle.Event.ON_STOP -> controller.persistSession()
+                else -> Unit
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -244,6 +261,7 @@ fun BrowserScreen(controller: BrowserController, downloads: HlsDownloadManager, 
                         webView?.removeJavascriptInterface("LobbyBridge")
                         webView?.destroy()
                         webHost.value = null
+                        nowPlaying.webPlayer.reset()
                     }
                 )
                 controller.errorMessage?.let { message ->
@@ -498,7 +516,12 @@ private fun OfflinePlayer(itemId: String, downloads: HlsDownloadManager, onClose
         runCatching { downloads.createPlayer(context, current) }.getOrNull()
     }
     DisposableEffect(player) {
-        onDispose { player?.release() }
+        val nowPlaying = LobbyApp.instance.nowPlaying
+        player?.let { nowPlaying.useOffline(it) }
+        onDispose {
+            player?.let { nowPlaying.releaseOffline(it) }
+            player?.release()
+        }
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (player != null) {

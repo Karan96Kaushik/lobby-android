@@ -47,12 +47,34 @@ enum class PlaylistRole {
     }
 }
 
+/** What the page appears to be playing. The pre-download check confirms it from the response bytes. */
+enum class StreamFormat {
+    HLS,
+    DASH,
+    /** A direct media URL (MP4, WebM…) or an extensionless URL that may turn out to be a playlist. */
+    FILE;
+
+    /** Same-page priority: a lower-priority format never replaces a higher one. */
+    val priority: Int
+        get() = when (this) {
+            HLS -> 3
+            FILE -> 2
+            DASH -> 1
+        }
+
+    companion object {
+        fun fromStorage(raw: String?): StreamFormat =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: HLS
+    }
+}
+
 data class HlsCandidate(
     val streamUrl: String,
     val pageUrl: String?,
     val pageTitle: String,
     val sourceId: String,
-    val role: PlaylistRole
+    val role: PlaylistRole,
+    val format: StreamFormat = StreamFormat.HLS
 ) {
     val pageOrigin: String?
         get() {
@@ -95,6 +117,7 @@ enum class DownloadFailureKind {
     FORBIDDEN_403,
     NO_DISK_SPACE,
     NETWORK_LOST,
+    UNSUPPORTED_FORMAT,
     OTHER;
 
     val supportsRetryFromPage: Boolean
@@ -118,5 +141,9 @@ data class DownloadItem(
     val bytes: Long,
     val createdAt: Long,
     val errorMessage: String?,
-    val failureKind: DownloadFailureKind?
+    val failureKind: DownloadFailureKind?,
+    /** Format confirmed by the pre-download check (the captured format until then). */
+    val format: StreamFormat = StreamFormat.HLS,
+    /** Media3 stream keys ("period.group.stream") selecting the renditions that were saved. Empty = whole playlist. */
+    val streamKeys: List<String> = emptyList()
 )
